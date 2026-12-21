@@ -1,36 +1,56 @@
 name: Update official EOD data
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/update.yml']
   schedule:
     # 22:17 Taiwan time, Monday to Friday. Scheduled GitHub jobs can be delayed.
     - cron: '17 14 * * 1-5'
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: official-eod
   cancel-in-progress: false
 jobs:
   update:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
       - run: pip install -e .
+      - name: Load the last published snapshot, or the original seed on first run
+        run: |
+          python -m twquant.snapshot bootstrap data/twquant.sqlite3 "$RUNNER_TEMP/twquant-before.sqlite3"
+          cp "$RUNNER_TEMP/twquant-before.sqlite3" "$RUNNER_TEMP/twquant-update.sqlite3"
+          echo "TWQUANT_DB=$RUNNER_TEMP/twquant-update.sqlite3" >> "$GITHUB_ENV"
       - name: Collect and notify
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ github.event_name != 'push' && secrets.TELEGRAM_BOT_TOKEN || '' }}
+          TELEGRAM_CHAT_ID: ${{ github.event_name != 'push' && secrets.TELEGRAM_CHAT_ID || '' }}
         run: python scripts/cloud_update.py
-      - name: Persist public official snapshots
+      - name: Validate SQLite and preserve historical keys
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -f data/twquant.sqlite3
-          if ! git diff --cached --quiet; then
-            git commit -m 'Update official after-close market snapshot'
-            git push
-          fi
+          python -m twquant.snapshot pack "$TWQUANT_DB" "$RUNNER_TEMP/twquant-before.sqlite3" "$RUNNER_TEMP/twquant.sqlite3.gz"
+      - name: Upload and verify a new version before switching latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="snapshot-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" "$RUNNER_TEMP/twquant.sqlite3.gz" \
+            --target "$GITHUB_SHA" --draft --title "Official Taiwan market snapshot $tag" \
+            --notes "Versioned SQLite snapshot using Taiwan exchange official data; see workflow log for market coverage."
+          mkdir "$RUNNER_TEMP/verify-upload"
+          gh release download "$tag" --pattern twquant.sqlite3.gz --dir "$RUNNER_TEMP/verify-upload"
+          cmp "$RUNNER_TEMP/twquant.sqlite3.gz" "$RUNNER_TEMP/verify-upload/twquant.sqlite3.gz"
+          gh release edit "$tag" --draft=false --latest

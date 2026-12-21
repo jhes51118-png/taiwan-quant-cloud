@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -9,6 +10,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from twquant.backtest import sim, walk_forward
+from twquant.snapshot import LiveSnapshot
 from twquant.store import Store
 from twquant.strategies import price_frame, signals, weekly_recommendations
 
@@ -21,11 +23,22 @@ DB = Path(os.environ.get("TWQUANT_DB", "data/twquant.sqlite3"))
 
 
 @st.cache_resource
-def connect(path: str) -> Store:
-    return Store(path)
+def live_snapshot() -> LiveSnapshot:
+    return LiveSnapshot(DB, Path(tempfile.mkdtemp(prefix="twquant-live-")))
 
 
-store = connect(str(DB))
+@st.cache_resource(max_entries=2)
+def connect(path: str, read_only: bool = False) -> Store:
+    return Store(path, read_only=read_only)
+
+
+if "TWQUANT_DB" in os.environ or not DB.is_file():
+    store = connect(str(DB))
+else:
+    path, warning = live_snapshot().get()
+    store = connect(str(path), read_only=True)
+    if warning:
+        st.sidebar.caption(warning)
 page = st.sidebar.radio("功能", ["資料總覽", "個股查詢", "策略回測", "每週推薦", "持股追蹤", "風險工具", "盤中報價"])
 st.sidebar.caption("網站公開顯示僅使用官方 OpenAPI 來源。數據缺漏或來源未授權的功能會標示原因。")
 
@@ -45,6 +58,15 @@ if page == "資料總覽":
     a.metric("最近盤後交易日", latest[0] or "待更新")
     b.metric("累積交易日", latest[1])
     c.metric("股票代號", latest[2])
+    market_dates = dict(store.db.execute(
+        "SELECT source, MAX(trade_date) FROM prices "
+        "WHERE source IN ('TWSE/OpenAPI','TPEX/OpenAPI') GROUP BY source"
+    ).fetchall())
+    twse_date = market_dates.get("TWSE/OpenAPI")
+    tpex_date = market_dates.get("TPEX/OpenAPI")
+    st.caption(f"上市：{twse_date or '待更新'}｜上櫃：{tpex_date or '待更新'}")
+    if twse_date != tpex_date:
+        st.warning("上市與上櫃的最新日期不同，較早市場尚未收到同日盤後資料。")
     st.write("資料庫每晚由免費 GitHub Actions 更新；排程可能延遲，以上日期是實際保存的交易日。")
     coverage = []
     for label, table, period, source_note in (

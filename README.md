@@ -20,12 +20,14 @@ tests/                          單元測試
 
 ## 網站部署（不需在電腦安裝）
 
-1. 將此專案放進自己 GitHub 儲存庫。公開資料庫 `data/twquant.sqlite3` 由排程建立；**不要提交 token、私人持股或個人研究資料**。
-2. 在 GitHub Actions 頁面手動執行 `Update official EOD data` 一次，確認 TWSE 與 TPEx 結果、資料庫是否提交。首次只有當日行情，均線策略至少需要 22 個交易日；不會憑空產生歷史行情。
+1. 將此專案放進自己 GitHub 儲存庫。保留 `data/twquant.sqlite3` 作為遷移用起始副本；排程不再把更新寫入 Git。**不要提交 token、私人持股或個人研究資料**。
+2. 在 GitHub Actions 頁面手動執行 `Update official EOD data` 一次，確認 TWSE 與 TPEx 結果、GitHub Releases 是否新增已驗證快照。排程從上一版快照接續，首版從原始資料庫接續，不會憑空補齊歷史行情。
 3. 本專案目前部署在 Render：Build Command 為 `pip install -e .`，Start Command 為 `streamlit run app.py --server.address 0.0.0.0 --server.port $PORT`。免費服務休眠後第一次開啟可能延遲 50 秒以上。
 4. 可選在儲存庫 Settings → Secrets and variables → Actions 新增 `TELEGRAM_BOT_TOKEN` 與 `TELEGRAM_CHAT_ID`；沒有這兩個值時，網站照常更新但不推播。不要把機密寫到檔案。
 
-Render 免費容器的本機檔案不是永久資料庫；只有 GitHub Actions **提交回儲存庫**的官方快照能跨重啟保存。GitHub 排程可能延後／停用，網站有最近交易日標示。GitHub 儲存庫及網站公開可見，不適合個人交易紀錄與券商憑證。
+Render 免費容器的本機檔案不是永久資料庫。GitHub Actions 將完整 SQLite 壓縮後發布為版本化 Release 附件；發布前檢查 SQLite、公開資料來源及所有歷史主鍵，並將附件下載比對後才切換 latest。Render 在頁面執行時定期檢查版本，驗證通過才改用新版。若 GitHub 暫時無法讀取，會留用程序已載入的快照；冷啟動則至少可顯示原始資料庫並提示。請保留已驗證的舊版 Release，避免手動改動 latest；這個儲存庫使用 latest 專門指向行情快照。自行指定 `TWQUANT_DB` 時，網站只用該路徑，不連到 GitHub 取得快照。
+
+GitHub 排程可能延後／停用，網站有最近交易日標示。GitHub 儲存庫、Release 附件及網站公開可見，不適合個人交易紀錄與券商憑證。
 
 ## 功能和目前邊界
 

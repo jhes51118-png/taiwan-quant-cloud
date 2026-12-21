@@ -86,17 +86,20 @@ CREATE INDEX IF NOT EXISTS idx_revenue_period ON monthly_revenue(period_end);
 
 
 class Store:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, read_only: bool = False):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         # Streamlit caches this Store as a process-wide resource and may render
         # concurrent browser sessions on different worker threads.  SQLite is
         # safe for these read-heavy accesses when its per-connection thread
         # guard is disabled; WAL and busy_timeout continue to coordinate I/O.
-        self.db = sqlite3.connect(str(self.path), timeout=30, check_same_thread=False)
+        db_path = self.path.resolve().as_uri() + "?mode=ro&immutable=1" if read_only else str(self.path)
+        self.db = sqlite3.connect(db_path, uri=read_only, timeout=30, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA busy_timeout=30000")
-        self.db.executescript(DDL)
+        if not read_only:
+            self.db.executescript(DDL)
 
     def close(self) -> None:
         self.db.close()
