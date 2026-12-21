@@ -13,6 +13,8 @@ from twquant.snapshot import LiveSnapshot
 from twquant.store import Store
 from twquant.strategies import price_frame, signals, weekly_recommendations
 from twquant import terminal as ui
+from twquant import market_lab as lab
+from twquant.technicals import read_screen_history, screen_statistics
 
 
 st.set_page_config(page_title="台股量化實驗室", page_icon="📊", layout="wide", initial_sidebar_state="auto")
@@ -38,9 +40,9 @@ else:
     store = connect(str(path), read_only=True)
     if warning:
         st.sidebar.caption(warning)
-PAGES = ["盤後總覽", "選股篩選", "個股研究", "自選清單", "策略回測", "每週策略清單", "風險工具", "資料說明"]
-NAV = {"盤後總覽":"01", "選股篩選":"02", "個股研究":"03", "自選清單":"04",
-       "策略回測":"05", "每週策略清單":"06", "風險工具":"07", "資料說明":"08"}
+PAGES = ["盤後總覽", "選股篩選", "個股研究", "同圖比股", "成交熱圖", "自選清單",
+         "策略回測", "每週策略清單", "風險工具", "資料說明"]
+NAV = {page:f"{i:02d}" for i,page in enumerate(PAGES,1)}
 page = st.sidebar.radio("工作台", PAGES, key="qt_nav", format_func=lambda p: f"{NAV[p]}  ·  {p}")
 st.sidebar.divider()
 market_rows, market_dates = ui.market_rows(store.db)
@@ -53,12 +55,22 @@ def prices() -> pd.DataFrame:
     return price_frame(store, public=True)
 
 
+def screening_stats():
+    if "TWQUANT_DB" in os.environ or not DB.is_file():
+        return screen_statistics(read_screen_history(store.db))
+    return lab.stats_for_snapshot(str(store.path),store.path.stat().st_mtime_ns)
+
+
 if page == "盤後總覽":
     ui.overview(market_rows,market_dates,store.db)
 elif page == "選股篩選":
-    ui.screener(market_rows)
+    ui.screener(market_rows,screening_stats)
 elif page == "個股研究":
     ui.stock(store.db,market_rows)
+elif page == "同圖比股":
+    lab.comparison(store.db,market_rows)
+elif page == "成交熱圖":
+    lab.heatmap(market_rows,market_dates)
 elif page == "自選清單":
     ui.watchlist(market_rows)
 elif page in {"策略回測", "每週策略清單"}:

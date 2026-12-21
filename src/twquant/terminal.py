@@ -9,6 +9,8 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
+from twquant.technicals import bands_and_oscillators, screen_filter
+
 RED, GREEN, MINT, MUTED, PANEL = "#FF6B7F", "#43D9A4", "#76ECD6", "#A3B2CA", "#111A2B"
 SOURCES = ("TWSE/OpenAPI", "TPEX/OpenAPI")
 CSS = """
@@ -144,21 +146,26 @@ def _quote_table(rows, *, select=False, key="quotes"):
     if rows.empty:
         st.info("沒有符合條件的資料。請調整篩選，或稍後再確認官方資料。")
         return
+    extras = [c for c in ("rsi14","ret20","volume_ratio") if c in rows]
     table = rows.assign(成交額億元=rows.turnover_twd / 100_000_000)[
-        ["code", "name", "market", "close", "change", "成交額億元", "trade_date", "prev_date"]
+        ["code", "name", "market", "close", "change", "成交額億元"] + extras + ["trade_date", "prev_date"]
     ].rename(columns={"code":"代號","name":"名稱","market":"市場","close":"收盤",
-                      "change":"漲跌 %","trade_date":"行情日","prev_date":"比較基準日"})
+                      "change":"漲跌 %","trade_date":"行情日","prev_date":"比較基準日",
+                      "rsi14":"RSI 14","ret20":"近 20 筆 %","volume_ratio":"量比"})
     config = {
         "收盤": st.column_config.NumberColumn("收盤", format="%.2f"),
         "漲跌 %": st.column_config.NumberColumn("漲跌 %", format="%.2f%%",
                                                help="與該市場上一個已保存的交易日比較；缺日時不等於單日報酬。"),
         "成交額億元": st.column_config.NumberColumn("成交額（億元）", format="%.2f"),
+        "RSI 14": st.column_config.NumberColumn("RSI 14", format="%.1f"),
+        "近 20 筆 %": st.column_config.NumberColumn("較 20 筆前 %", format="%.2f%%"),
+        "量比": st.column_config.NumberColumn("成交量倍數", format="%.2f", help="本筆成交量 ÷ 前 20 筆平均。"),
     }
     if select:
         event = st.dataframe(table, key=key, on_select="rerun", selection_mode="single-row",
-                             hide_index=True, width="stretch", height=361, column_config=config)
-        if event.selection.rows:
-            code = str(table.iloc[event.selection.rows[0]]["代號"])
+                             hide_index=True, width="stretch", height=min(361, max(112, 70+35*len(table))), column_config=config)
+        if len(table)==1 or (event.selection.rows and event.selection.rows[0]<len(table)):
+            code = str(table.iloc[0 if len(table)==1 else event.selection.rows[0]]["代號"])
             st.button(f"查看 {code} 個股", on_click=goto_stock, args=(code,), type="primary", key=key+"_detail")
     else:
         st.dataframe(table, hide_index=True, width="stretch", column_config=config)
@@ -210,7 +217,7 @@ def overview(rows, dates, db):
         st.caption("涵蓋區間依保存的交易日而異；漲跌幅比較上一個已保存交易日。缺少未還原價調整、歷史下市與可成交旗標時，不應視為嚴格回測。")
 
 
-def screener(rows):
+def screener(rows, stats_loader=None):
     hero("MARKET SCREENER", "選股篩選器", "用同一張可排序的表比較收盤、漲跌與成交額，找到標的後直接打開個股。", ["依市場、代號、名稱篩選","匯出 CSV"])
     a,b,c = st.columns([2,1,1])
     query = a.text_input("搜尋代號或名稱", placeholder="例如：2330、台積電、華碩")
@@ -225,9 +232,23 @@ def screener(rows):
         st.warning("最高收盤價不可低於最低收盤價。")
         return
     q = select_market(rows, market, query, direction, min_turn, min_price, max_price)
-    by = st.selectbox("預設排序", ["成交額由高到低","漲幅由高到低","跌幅由大到小","代號"])
+    technical = st.toggle("啟用技術面篩選", value=False)
+    if technical and stats_loader is not None:
+        with st.expander("技術面條件", expanded=True):
+            t,u,v=st.columns([2,2,1])
+            preset=t.selectbox("條件",["不限","收盤高於 MA20","創近 20 筆收盤新高","RSI ≤ 30","RSI ≥ 70"])
+            lo,hi=u.slider("RSI 14 範圍",0,100,(0,100))
+            vol=v.number_input("最低成交量倍數",min_value=0.0,step=0.1)
+            st.caption("以已保存資料筆數計算；呈現原始價格的條件，不是買賣訊號。資料不足者不符合指定條件。")
+        q = q.merge(stats_loader(),on=["source","code","trade_date"],how="left",validate="one_to_one")
+        q = screen_filter(q,preset,lo,hi,vol)
+    options=["成交額由高到低","漲幅由高到低","跌幅由大到小","代號"]
+    if "rsi14" in q:
+        options+=["20 筆漲幅","成交量倍數","RSI 由低到高"]
+    by = st.selectbox("預設排序", options)
     field, asc = {"成交額由高到低":("turnover_twd",False),"漲幅由高到低":("change",False),
-                  "跌幅由大到小":("change",True),"代號":("code",True)}[by]
+                  "跌幅由大到小":("change",True),"代號":("code",True),
+                  "20 筆漲幅":("ret20",False),"成交量倍數":("volume_ratio",False),"RSI 由低到高":("rsi14",True)}[by]
     q = q.sort_values([field,"code"] if field!="code" else ["code"], ascending=[asc,True] if field!="code" else [asc])
     st.markdown(f'<div class="tq-results">符合條件：{len(q):,} 檔</div>', unsafe_allow_html=True)
     t = _quote_table(q, select=True, key="qt_screen")
@@ -270,11 +291,14 @@ def stock(db, rows):
         col.metric(label,val)
     if pd.notna(quote.prev_date):
         st.caption(f"價差比較基準：{quote.prev_date}。若中間缺少交易日，不是單日報酬。")
-    tech,fund,flow = st.tabs(["K 線與均線","財務","法人與融資券"])
+    from twquant.market_lab import indicators
+    p = bands_and_oscillators(p)
+    tech,osci,fund,flow = st.tabs(["K 線與均線","RSI／MACD","財務","法人與融資券"])
     with tech:
-        a,b = st.columns([2,3])
+        a,b,c = st.columns([2,3,1.6])
         period = a.segmented_control("顯示區間", ["20 筆","40 筆","全部"], default="全部") or "全部"
         lines = b.multiselect("均線", [5,10,20,60], default=[5,20], format_func=lambda x:f"MA{x}")
+        bb = c.checkbox("布林通道")
         f = chart_frame(p, {"20 筆":20,"40 筆":40,"全部":0}[period], lines)
         fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=.035,row_heights=[.77,.23])
         fig.add_trace(go.Candlestick(x=f.date,open=f.open,high=f.high,low=f.low,close=f.close,
@@ -282,6 +306,14 @@ def stock(db, rows):
         for n,color in zip(lines, ("#FFD078","#7BD4FF","#B894FF","#FF9C70")):
             fig.add_trace(go.Scatter(x=f.date,y=f[f"MA{n}"],mode="lines",name=f"MA{n}",
                 line=dict(color=color,width=1.55)),row=1,col=1)
+        if bb:
+            if f.band_middle.notna().any():
+                fig.add_trace(go.Scatter(x=f.date,y=f.band_upper,name="布林上緣",line=dict(color="#86D0FF",width=1)),row=1,col=1)
+                fig.add_trace(go.Scatter(x=f.date,y=f.band_lower,name="布林下緣",fill="tonexty",
+                                         fillcolor="rgba(100,180,255,.13)",line=dict(color="#86D0FF",width=1)),row=1,col=1)
+                fig.add_trace(go.Scatter(x=f.date,y=f.band_middle,name="布林中線",line=dict(color="#86D0FF",width=1,dash="dot")),row=1,col=1)
+            else:
+                st.caption("收盤價少於 20 筆，尚不能計算布林通道。")
         fig.add_trace(go.Bar(x=f.date,y=f.volume_shares,showlegend=False,
             marker_color=[RED if c>=o else GREEN for c,o in zip(f.close,f.open)],opacity=.55),row=2,col=1)
         fig.update_xaxes(type="category", rangeslider_visible=False, nticks=8)
@@ -290,6 +322,8 @@ def stock(db, rows):
         with st.expander("原始行情與 CSV"):
             st.dataframe(f.sort_values("date",ascending=False),hide_index=True,width="stretch")
             st.download_button("下載原始行情 CSV",csv_bytes(p),f"{code}-daily.csv","text/csv")
+    with osci:
+        indicators(p.tail(80))
     with fund:
         _history(db, "月營收", """SELECT period_end AS 期間,revenue_twd AS 營收新台幣,published_at AS 公布日
                  FROM monthly_revenue WHERE code=? AND source LIKE '%/OpenAPI/monthly_revenue'
