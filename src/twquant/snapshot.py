@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import logging
 import os
 import re
 import shutil
@@ -14,12 +15,14 @@ import time
 from contextlib import closing
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 
 ASSET = "twquant.sqlite3.gz"
 REPO = "jhes51118-png/taiwan-quant-cloud"
 MARKETS = ("TWSE/OpenAPI", "TPEX/OpenAPI")
 TAG = re.compile(r"snapshot-[0-9]+-[0-9]+")
+LOG = logging.getLogger(__name__)
 # Fixed SQL identifiers, including the primary keys of historical tables.
 KEYS = {
     "securities": "code", "security_history": "code, market, source_date",
@@ -120,6 +123,35 @@ def latest_tag(repo: str = REPO) -> str | None:
     return tag
 
 
+def latest_public_tag(repo: str = REPO) -> str | None:
+    """Resolve the official public release redirect without the shared REST quota."""
+    host = "https://github.com"
+    prefix = f"/{repo}/releases"
+    request = Request(f"{host}{prefix}/latest", headers={
+        "User-Agent": "twquant-snapshot", "Cache-Control": "no-cache",
+    })
+    with urlopen(request, timeout=15) as response:
+        final = urlparse(response.geturl())
+    if final.hostname != "github.com":
+        raise ValueError("Unexpected GitHub release redirect host")
+    if final.path.rstrip("/") == prefix:
+        return None
+    tag = unquote(final.path.removeprefix(f"{prefix}/tag/"))
+    if not TAG.fullmatch(tag):
+        raise ValueError("Latest public release is not a TWQuant snapshot")
+    return tag
+
+
+def latest_for_web() -> str | None:
+    try:
+        tag = latest_tag()
+        if tag is not None:
+            return tag
+    except (OSError, ValueError) as exc:
+        LOG.warning("Snapshot REST lookup failed: %s (%s)", type(exc).__name__, getattr(exc, "code", "no HTTP status"))
+    return latest_public_tag()
+
+
 def download(tag: str, destination: Path, repo: str = REPO) -> None:
     if not TAG.fullmatch(tag):
         raise ValueError("Invalid snapshot tag")
@@ -128,8 +160,8 @@ def download(tag: str, destination: Path, repo: str = REPO) -> None:
     path = Path(tmp)
     try:
         request = Request(f"https://github.com/{repo}/releases/download/{tag}/{ASSET}",
-                          headers={"User-Agent": "twquant-snapshot"})
-        with os.fdopen(fd, "wb") as dest, urlopen(request, timeout=25) as response, gzip.GzipFile(fileobj=response) as gz:
+                          headers={"User-Agent": "twquant-snapshot", "Cache-Control": "no-cache"})
+        with os.fdopen(fd, "wb") as dest, urlopen(request, timeout=45) as response, gzip.GzipFile(fileobj=response) as gz:
             shutil.copyfileobj(gz, dest)
         validate(path)
         path.replace(destination)
@@ -152,7 +184,7 @@ class LiveSnapshot:
             if time.monotonic() < self.next_check:
                 return self.current, self.warning
             try:
-                tag = latest_tag()
+                tag = latest_for_web()
                 if tag is not None:
                     path = self.cache / f"{tag}.sqlite3"
                     if path != self.current:
@@ -171,7 +203,8 @@ class LiveSnapshot:
                     self.warning = None
                 else:
                     self.warning = "快照尚未發布，目前顯示已保存的資料。"
-            except (OSError, ValueError, sqlite3.Error, EOFError):
+            except (OSError, ValueError, sqlite3.Error, EOFError) as exc:
+                LOG.warning("Snapshot refresh failed: %s (%s)", type(exc).__name__, getattr(exc, "code", "no HTTP status"))
                 self.warning = "暫時無法取得最新快照，目前顯示已保存的資料。"
             finally:
                 self.next_check = time.monotonic() + self.poll_seconds
